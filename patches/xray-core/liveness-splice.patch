@@ -1,0 +1,85 @@
+diff --git a/app/observatory/liveness/liveness.go b/app/observatory/liveness/liveness.go
+index d2715c4..edc0f91 100644
+--- a/app/observatory/liveness/liveness.go
++++ b/app/observatory/liveness/liveness.go
+@@ -305,6 +305,16 @@ func Done(w buf.Writer) {
+ 	}
+ }
+ 
++// Pending tells whether the watch on w, if any, still waits for the reply
++// (FloxcoreXrayLib). On Linux and Android an outbound without encryption can
++// copy the replies from socket to socket, past w: while the watch waits, the
++// outbound must write to w, or each such connection counts as one without a
++// reply.
++func Pending(w buf.Writer) bool {
++	lw, ok := w.(*Writer)
++	return ok && !lw.finished.Load()
++}
++
+ // finish records the outcome once, and logs it at debug level so that a
+ // rule can be replayed from a log.
+ func (w *Writer) finish(ok, timedOut bool) {
+diff --git a/app/observatory/liveness/liveness_test.go b/app/observatory/liveness/liveness_test.go
+index e7d6bbb..60dbfaf 100644
+--- a/app/observatory/liveness/liveness_test.go
++++ b/app/observatory/liveness/liveness_test.go
+@@ -208,6 +208,34 @@ func TestWriterOutcomes(t *testing.T) {
+ 	}
+ }
+ 
++// An outbound that can copy past the writer asks whether the watch still
++// waits for the reply
++func TestPendingUntilTheOutcome(t *testing.T) {
++	start(t, Rule{Failures: 1, ReplyTimeout: 50 * time.Millisecond, MinReplyBytes: 10})
++	ctx := context.Background()
++	sink := buf.Discard
++
++	replied := Watch(ctx, "replied", "tcp:example.com:443", sink)
++	common.Must(replied.WriteMultiBuffer(bytes(4)))
++	if !Pending(replied) {
++		t.Error("not pending with fewer bytes than a reply has")
++	}
++	common.Must(replied.WriteMultiBuffer(bytes(6)))
++	if Pending(replied) {
++		t.Error("pending after the reply")
++	}
++
++	silent := Watch(ctx, "silent", "tcp:example.com:443", sink)
++	time.Sleep(200 * time.Millisecond)
++	if Pending(silent) {
++		t.Error("pending after the reply timeout")
++	}
++
++	if Pending(sink) {
++		t.Error("pending for a writer without a watch")
++	}
++}
++
+ func TestOffByDefault(t *testing.T) {
+ 	start(t, Rule{}) // no failures: stays off
+ 	if Enabled() {
+diff --git a/proxy/proxy.go b/proxy/proxy.go
+index 6008437..2483812 100644
+--- a/proxy/proxy.go
++++ b/proxy/proxy.go
+@@ -17,6 +17,7 @@ import (
+ 
+ 	"github.com/pires/go-proxyproto"
+ 	"github.com/xtls/xray-core/app/dispatcher"
++	"github.com/xtls/xray-core/app/observatory/liveness"
+ 	"github.com/xtls/xray-core/common/buf"
+ 	"github.com/xtls/xray-core/common/errors"
+ 	"github.com/xtls/xray-core/common/net"
+@@ -767,6 +768,12 @@ func CopyRawConnIfExist(ctx context.Context, readerConn net.Conn, writerConn net
+ 				splice = false
+ 			}
+ 		}
++		// Wanwire: a splice copies the replies from socket to socket, past
++		// the writer. The liveness tracking watches the writer, so the first
++		// reply goes through it
++		if splice && liveness.Pending(writer) {
++			splice = false
++		}
+ 		if splice {
+ 			errors.LogDebug(ctx, "CopyRawConn splice")
+ 			statWriter, _ := writer.(*dispatcher.SizeStatWriter)
