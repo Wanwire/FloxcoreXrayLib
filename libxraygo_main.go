@@ -39,10 +39,17 @@ const (
 // The Go runtime memory limit. Android has no hard cap like the iOS network
 // extension, but the VPN runs as a long-lived background service whose
 // footprint is weighed under memory pressure, so the garbage collector must
-// keep the heap small. The limit is soft: the runtime collects more often and
-// returns free pages eagerly near the limit, but it exceeds the limit instead
-// of thrashing or panicking (garbage collection stays capped at 50% CPU).
-const memoryLimitBytes = 35 << 20
+// not let the heap grow without bound. The limit is soft: the runtime collects
+// more often and returns free pages eagerly near the limit.
+//
+// The limit must be above the memory that xray-core needs under load. With
+// 35 MiB, the limit of the iOS library, an upload through an XHTTP outbound
+// over HTTP/3 needed 62 to 81 MB (measured on a Pixel 7a). The collector
+// cannot free memory that is in use, so it ran without a stop: 60 to 135
+// collections a second, on 1.3 to 2.6 CPU cores. The runtime caps the
+// collector at 50% of the CPU. With xhttp-h3-upload.patch the same upload
+// needs 36 to 39 MB.
+const memoryLimitBytes = 96 << 20
 
 // The default sampling rate of 512 KB cannot resolve a heap that is spread
 // thinly across hundreds of sites — every record comes back as a single
