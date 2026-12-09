@@ -99,9 +99,11 @@ func RegisterSocketProtector(p XrayCoreSocketProtector) {
 	// xray-core's dialer controller registry is append-only, so register a
 	// single wrapper once and let it consult the current protector per dial.
 	dialerControllerOnce.Do(func() {
-		if err := xraycoreinternet.RegisterDialerController(protectSocket); err != nil {
-			log.Printf("Failed to register socket protector dialer controller: %v", err)
-		}
+		// xray-core adds the controller, and then returns an error because
+		// another dialer than its own is installed: the dialer of
+		// udp_sessions.go. That dialer dials with the dialer of xray-core,
+		// which applies the controllers, so the error does not count.
+		xraycoreinternet.RegisterDialerController(protectSocket)
 	})
 }
 
@@ -225,6 +227,8 @@ func (controller *XrayCoreController) doStart(configContent string) error {
 		controller.CallbackHandler.OnStartFailure(errorString)
 		return fmt.Errorf("config error: %w", err)
 	}
+
+	udpSessions.setOutbounds(config)
 
 	controller.coreInstance, err = xraycore.New(config)
 	if err != nil {
