@@ -242,6 +242,13 @@ func (controller *XrayCoreController) doStart(configContent string) error {
 	controller.IsRunning = true
 	if err := controller.coreInstance.Start(); err != nil {
 		controller.IsRunning = false
+		controller.statsManager = nil
+		// Start stops at the first feature that fails: the inbounds that started before it
+		// keep their ports and the TUN, and the next start cannot bind them. Close them all.
+		if closeErr := controller.coreInstance.Close(); closeErr != nil {
+			log.Printf("xray-core close after the failed start: %v", closeErr)
+		}
+		controller.coreInstance = nil
 		errorString := fmt.Sprintf("xray-core start failed: %s", err)
 		fmt.Printf("xray-core failed to start: %s\n", errorString)
 		controller.CallbackHandler.OnStartFailure(errorString)
