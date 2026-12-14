@@ -3,6 +3,7 @@ package libxraygo
 import (
 	"fmt"
 	"net"
+	"runtime"
 	"testing"
 )
 
@@ -70,4 +71,33 @@ func TestFailedStartClosesTheStartedInbounds(t *testing.T) {
 		t.Fatalf("xray-core did not start: %s", handler.startFailure)
 	}
 	controller.Stop()
+}
+
+// xray-core starts the goroutine of its API server before the inbounds, and the close after
+// a failed start clears the server that this goroutine serves. With one P the goroutine runs
+// only after the close: it must not panic then, because a panic there ends the process.
+func TestFailedStartWithAPIDoesNotPanic(t *testing.T) {
+	defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(1))
+
+	taken, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer taken.Close()
+
+	handler := &fakeCallbackHandler{}
+	controller := NewXrayCoreController(handler)
+	controller.Start(fmt.Sprintf(`{
+		"log": {"loglevel": "none"},
+		"api": {"tag": "api", "services": ["StatsService"]},
+		"inbounds": [{"tag": "in", "listen": "127.0.0.1", "port": %d, "protocol": "socks", "settings": {"auth": "noauth"}}],
+		"outbounds": [{"tag": "direct", "protocol": "freedom"}]
+	}`, taken.Addr().(*net.TCPAddr).Port))
+	if controller.IsRunning || handler.startFailure == "" {
+		controller.Stop()
+		t.Fatal("xray-core started with a taken port")
+	}
+
+	// Let the goroutine of the API server run
+	runtime.Gosched()
 }
